@@ -8,6 +8,21 @@ const FLUIDNC_SETTINGS = {
 };
 const REQUIRED_SETTINGS = ['$13', '$110', '$111', '$112'];
 const STOP_POLL = 250;
+const VALID_WCS = new Set(['G54', 'G55', 'G56', 'G57', 'G58', 'G59', 'G59.1', 'G59.2', 'G59.3']);
+
+export function parseParserStateLine(line) {
+  if (typeof line !== 'string') return null;
+  const match = /^\[GC:([^\]]+)\]\s*$/.exec(line);
+  if (!match) return null;
+  const modal = {};
+  for (const word of match[1].trim().split(/\s+/)) {
+    if (word === 'G20' || word === 'G21') modal.units = word;
+    if (word === 'G90' || word === 'G91') modal.distance = word;
+    if (word === 'G93' || word === 'G94') modal.feedrate = word;
+    if (VALID_WCS.has(word)) modal.wcs = word;
+  }
+  return modal;
+}
 
 // Return the freshest GRBL active state observed on a session.
 export function liveActiveState(session) {
@@ -106,6 +121,7 @@ export class CncjsSession {
     this.jogOwner = crypto.randomUUID();
     this.latestJog = null;
     this.parserReply = 'none';
+    this.parserStateWaiters = new Set();
     this.replyTracking = 'unknown';
     this.activeState = '';
     this.selection = 'automatic';
@@ -134,6 +150,7 @@ export class CncjsSession {
 
   clear() {
     this.clearJogReceipts();
+    this.clearParserStateWaiters('controller state cleared while reading parser state.');
     this.latestJog = null;
     this.serialReplies = [];
     this.parserReply = 'none';
@@ -300,6 +317,7 @@ export class CncjsSession {
       if (version) this.readFirmwareSettings(version[1]);
       if (typeof line === 'string' && line.startsWith('Grbl ')) {
         this.clearJogReceipts();
+        this.clearParserStateWaiters('controller reset while reading parser state.');
         this.latestJog = null;
         this.serialReplies = [];
         this.parserReply = 'none';
@@ -501,11 +519,58 @@ export class CncjsSession {
     }
   }
 
+  clearParserStateWaiters(message) {
+    for (const waiter of [...this.parserStateWaiters]) waiter.fail(message);
+  }
+
+  resolveParserStateWaiters(modal) {
+    for (const waiter of [...this.parserStateWaiters]) {
+      if (waiter.pendingBefore > 0) continue;
+      waiter.succeed(modal);
+    }
+  }
+
+  queryParserState({ timeout = 1000, signal } = {}) {
+    if (!this.socket?.connected || this.status.phase !== 'joined' || this.stopPhase !== 'idle') {
+      return Promise.reject(new Error('waiting for a joined idle GRBL controller.'));
+    }
+    if (signal?.aborted) return Promise.reject(new Error('parser state query canceled.'));
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      const cleanup = () => {
+        this.parserStateWaiters.delete(waiter);
+        if (timer !== null) this.cancel(timer);
+        timer = null;
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => { cleanup(); reject(new Error('parser state query canceled.')); };
+      const waiter = {
+        pendingBefore: this.replyTracking === 'synchronized' ? this.serialReplies.length : 0,
+        succeed(modal) { cleanup(); resolve(modal); },
+        fail(message) { cleanup(); reject(new Error(message)); },
+      };
+      this.parserStateWaiters.add(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      // CncjsSession's schedule may be setInterval (timers.repeat); cleanup cancels it on first tick.
+      timer = this.schedule(() => waiter.fail('timed out waiting for GRBL parser state ($G).'), timeout);
+      // Use CNCjs's direct writeln RPC so $G sets replyParserState and never stalls the feeder.
+      this.socket.emit('writeln', this.status.port, '$G');
+    });
+  }
+
   recordReply(line) {
     if (typeof line !== 'string') return;
-    if (line.startsWith('[GC:')) { this.parserReply = 'pending'; return; }
+    if (line.startsWith('[GC:')) {
+      this.parserReply = 'pending';
+      const modal = parseParserStateLine(line);
+      if (modal) this.resolveParserStateWaiters(modal);
+      return;
+    }
     if (!/^ok\s*$/.test(line) && !/^error:\d+(?:\s|$)/.test(line)) return;
     if (this.parserReply === 'pending') { this.parserReply = 'none'; return; }
+    for (const waiter of this.parserStateWaiters) {
+      if (waiter.pendingBefore > 0) waiter.pendingBefore -= 1;
+    }
     const pending = this.serialReplies.shift();
     if (!pending?.receipt || pending.receipt.state !== 'written') return;
     pending.receipt.state = line.trim() !== 'ok' ? 'rejected'
@@ -546,6 +611,7 @@ export class CncjsSession {
     }
     if (!['idle', 'interrupted'].includes(this.stopPhase)) return;
     this.clearJogReceipts();
+    this.clearParserStateWaiters('Stop canceled parser state query.');
     // A dwell reports Idle while the sender is still running. Preserve this
     // intent before gcode:stop changes workflow state, including after reconnect.
     const retryProgram = this.stopPhase === 'interrupted' && this.stopIntent === 'program' && this.stopPort === this.status.port;

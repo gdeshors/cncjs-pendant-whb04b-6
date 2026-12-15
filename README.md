@@ -159,11 +159,17 @@ All three keys fetch authenticated `GET /api/tool` on every press; there is no
 pendant clearance or plate-height setting. A missing property or native empty
 response uses CNCjs's default 0; malformed data, invalid numbers, negative plate
 height, failed authentication, or a failed/timed-out read send no motion.
-Stop, another key, disconnect, or controller/workflow/modal changes while
-loading cancel the action. All three actions wait for known G20/G21 units and
-G90/G91 distance mode, convert CNCjs's metric values to inches when G20 is
-active instead of switching to G21, restore G90/G91 when they change distance
-mode, and leave the active work coordinate system unchanged.
+Stop, another key, disconnect, or controller/workflow/serial-write changes
+while loading cancel the action. All three actions query live `$G` parser state
+on every press and require known G20/G21 units and G90/G91 distance mode
+(W-Home and Probe-Z also require a known WCS, and Probe-Z requires a known
+G93/G94 feed mode). They convert CNCjs's metric values to inches when G20 is
+active instead of switching to G21, leave the active work coordinate system
+unchanged, and restore G90/G91 (plus G93 after Probe-Z's G94 move) on
+completion. Because restoration is the trailing line, a failed or aborted
+probe (`ALARM:4`/`ALARM:5` unlocked with `$X`) or a W-Home soft-limit error
+skips it; verify distance and feed mode after an error (G20/G21 units are never
+switched).
 
 ## Use the standalone tester
 

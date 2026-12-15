@@ -6,7 +6,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
-- Safe-Z, W-Home, and Probe-Z no longer switch the controller from G20 (inches) to G21 (millimetres). They wait for known G20/G21 units and G90/G91 distance mode, emit G-code in the active units by converting CNCjs Tool's metric settings and probe distances/feed to inches when G20 is active, and restore G90/G91 if changed.
+- Safe-Z, W-Home, and Probe-Z no longer switch the controller from G20 (inches) to G21 (millimetres). They query live `$G` parser state on each press, emit G-code directly in the active units by converting CNCjs Tool's metric settings and probe distances/feed to inches when G20 is active, switch Probe-Z to G94 (units/min) so G93 inverse-time mode cannot cause a fast plunge, and restore G90/G91 (and G93 on Probe-Z) when the sequence completes.
 - W-Home moves to X0 Y0 in the active work coordinate system instead of switching to G54, and Probe-Z sets the active work coordinate system (`G10 L20 P0`) instead of always updating G54 (`P1`).
 
 ## [3.3.2] - 2026-12-08
