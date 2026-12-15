@@ -10,7 +10,7 @@ const SETTLED_IDLE_REPORTS = 5;
 const CONFIRM_DELAY = 750;
 const CONFIRM_INTERVAL = 250;
 const FEEDBACK_TIMEOUT = 3000;
-const JOG_UNITS = {
+export const PROGRAM_UNITS = {
   G20: { code: 'G20', scale: 25.4, label: 'in', distanceDecimals: 6, feedDecimals: 6 },
   G21: { code: 'G21', scale: 1, label: 'mm', distanceDecimals: 4, feedDecimals: 3 },
 };
@@ -47,7 +47,7 @@ export class Grbl {
   get activeState() { return liveActiveState(this.session); }
   get jogUnits() {
     const code = this.state.parserstate?.modal?.units;
-    return code === 'G20' || code === 'G21' ? JOG_UNITS[code] : null;
+    return code === 'G20' || code === 'G21' ? PROGRAM_UNITS[code] : null;
   }
   _cmd(directive, data) { return this.session.command(directive, data); }
   gcode(g) { return this._cmd('gcode', g); }

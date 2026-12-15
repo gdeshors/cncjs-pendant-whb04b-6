@@ -5,10 +5,11 @@ import { SavedMacroRunner } from '../web/widget/macro-runner.js';
 import { PendantControls } from '../web/widget/pendant-controls.js';
 import { CncjsSession } from '../web/widget/cncjs-session.js';
 
-function fixture() {
+function fixture({ units = 'G21', distance = 'G90', wcs = 'G54' } = {}) {
   const calls = [], commands = [], logs = [];
-  const session = { generation: 1, motionEpoch: 1, workflowEpoch: 1,
-    status: { port: 'SIMULATOR' }, workflowState: 'idle' };
+  const session = { generation: 1, motionEpoch: 1, workflowEpoch: 1, externalWriteEpoch: 0,
+    status: { port: 'SIMULATOR' }, workflowState: 'idle',
+    state: { parserstate: { modal: { units, distance, wcs } } } };
   let token = 'first', body = '{}', status = 200, fail = null, pending = null;
   const library = new CncjsMacros({ getToken: () => token, fetch: async (url, options) => {
     calls.push({ url, options });
@@ -31,9 +32,9 @@ const actions = [
   { name: 'Safe-Z', key: 9, run: f => f.runner.runClearance(), field: 'toolChangeZ',
     expected: z => [`G21 G53 G0 G90 Z${z}`] },
   { name: 'W-Home', key: 10, run: f => f.runner.runClearance('work-home'), field: 'toolChangeZ',
-    expected: z => [`G21 G53 G0 G90 Z${z}`, 'G21 G54 G0 G90 X0 Y0'] },
+    expected: z => [`G21 G53 G0 G90 Z${z}`, 'G21 G0 G90 X0 Y0'] },
   { name: 'Probe-Z', key: 13, run: f => f.runner.runProbe(), field: 'touchPlateHeight',
-    expected: z => ['G21 G91', 'G38.2 Z-50 F120', `G10 L20 P1 Z${z + 0.001}`, 'G0 Z3', 'G90'] },
+    expected: z => ['G21 G91', 'G38.2 Z-50 F120', `G10 L20 P0 Z${z + 0.001}`, 'G0 Z3', 'G90'] },
 ];
 
 for (const action of actions) {
@@ -86,14 +87,19 @@ for (const action of actions) {
     assert.deepEqual(f.commands, []);
   });
 
-  for (const change of ['Stop', 'another key', 'disconnect', 'generation', 'motionEpoch', 'workflowEpoch', 'port', 'program', 'jog']) {
+  for (const change of ['Stop', 'another key', 'disconnect', 'generation', 'motionEpoch', 'workflowEpoch', 'externalWriteEpoch', 'units', 'units-lost', 'distance', 'distance-lost', 'wcs', 'port', 'program', 'jog']) {
     test(`${action.name} cannot dispatch after in-flight ${change}`, async () => {
       const f = fixture(), finish = f.defer(); const run = action.run(f);
       assert.equal(f.calls.length, 1);
       if (change === 'Stop') f.controls.key(2, 'plain');
       if (change === 'another key') f.controls.key(0, 'plain');
       if (change === 'disconnect') f.controls.suspend();
-      if (['generation', 'motionEpoch', 'workflowEpoch'].includes(change)) f.session[change]++;
+      if (['generation', 'motionEpoch', 'workflowEpoch', 'externalWriteEpoch'].includes(change)) f.session[change]++;
+      if (change === 'units') f.session.state.parserstate.modal.units = 'G20';
+      if (change === 'units-lost') delete f.session.state.parserstate.modal.units;
+      if (change === 'distance') f.session.state.parserstate.modal.distance = 'G91';
+      if (change === 'distance-lost') delete f.session.state.parserstate.modal.distance;
+      if (change === 'wcs') f.session.state.parserstate.modal.wcs = 'G55';
       if (change === 'port') f.session.status.port = 'OTHER';
       if (change === 'program') f.session.workflowState = 'running';
       if (change === 'jog') f.grbl.jogPhase = 'canceling';
@@ -101,6 +107,23 @@ for (const action of actions) {
       assert.deepEqual(f.commands, change === 'Stop' ? ['STOP'] : []);
     });
   }
+
+  test(`${action.name} rejects unknown G20/G21 units or G90/G91 distance mode before fetching`, async () => {
+    for (const units of [undefined, null, '', 'G99']) {
+      const f = fixture();
+      f.session.state.parserstate.modal.units = units;
+      assert.equal(await action.run(f), 'dropped');
+      assert.equal(f.calls.length, 0);
+      assert.match(f.logs.at(-1), /G20\/G21/);
+    }
+    for (const distance of [undefined, null, '', 'G92']) {
+      const f = fixture();
+      f.session.state.parserstate.modal.distance = distance;
+      assert.equal(await action.run(f), 'dropped');
+      assert.equal(f.calls.length, 0);
+      assert.match(f.logs.at(-1), /G90\/G91/);
+    }
+  });
 
   test(`${action.name} rejects busy or pending-jog controllers before fetching`, async () => {
     const f = fixture(); f.session.workflowState = 'running'; await action.run(f);
@@ -178,8 +201,10 @@ for (const channel of ['native', 'raw']) {
       session.status = { phase: 'joined', port: 'SIMULATOR' };
       session.workflowState = 'idle';
       session.settings = { settings: { $13: '0', $110: '3000', $111: '3000', $112: '3000' } };
+      const parserstate = { modal: { units: 'G21', distance: 'G90', wcs: 'G54' } };
+      session.state = { parserstate };
       const report = (state, x) => channel === 'native'
-        ? handlers.get('controller:state')('Grbl', { status: { activeState: state, mpos: { x, y: 0, z: 0 } } })
+        ? handlers.get('controller:state')('Grbl', { status: { activeState: state, mpos: { x, y: 0, z: 0 } }, parserstate })
         : handlers.get('serialport:read')(`<${state}|MPos:${x},0,0>`);
       const origin = activity === 'no-op' ? 25.4 : 0;
       report('Idle', origin);
@@ -205,3 +230,85 @@ for (const channel of ['native', 'raw']) {
     });
   }
 }
+
+test('Safe-Z, W-Home, and Probe-Z preserve G20 inches without switching to G21', async () => {
+  const f = fixture({ units: 'G20', distance: 'G90', wcs: 'G55' });
+  f.setBody(JSON.stringify({ toolChangeZ: -5, touchPlateHeight: 12.5 }));
+  assert.equal(await f.runner.runClearance(), 'sent');
+  assert.equal(await f.runner.runClearance('work-home'), 'sent');
+  assert.equal(await f.runner.runProbe(), 'sent');
+  assert.deepEqual(f.commands, [
+    ['G20 G53 G0 G90 Z-0.19685'],
+    ['G20 G53 G0 G90 Z-0.19685', 'G20 G0 G90 X0 Y0'],
+    ['G20 G91', 'G38.2 Z-1.968504 F4.724409', 'G10 L20 P0 Z0.492165', 'G0 Z0.11811', 'G90'],
+  ]);
+  for (const lines of f.commands) {
+    assert.equal(lines.some(line => /\b(G21|G54|P1)\b/.test(line)), false);
+  }
+});
+
+test('Safe-Z, W-Home, and Probe-Z preserve G91 incremental distance mode in both G21 and G20', async () => {
+  for (const [units, z, expected] of [
+    ['G21', -5, [
+      ['G21 G53 G0 G90 Z-5', 'G91'],
+      ['G21 G53 G0 G90 Z-5', 'G21 G0 G90 X0 Y0', 'G91'],
+      ['G21 G91', 'G38.2 Z-50 F120', 'G10 L20 P0 Z12.501', 'G0 Z3'],
+    ]],
+    ['G20', -5, [
+      ['G20 G53 G0 G90 Z-0.19685', 'G91'],
+      ['G20 G53 G0 G90 Z-0.19685', 'G20 G0 G90 X0 Y0', 'G91'],
+      ['G20 G91', 'G38.2 Z-1.968504 F4.724409', 'G10 L20 P0 Z0.492165', 'G0 Z0.11811'],
+    ]],
+  ]) {
+    const f = fixture({ units, distance: 'G91', wcs: 'G56' });
+    f.setBody(JSON.stringify({ toolChangeZ: z, touchPlateHeight: 12.5 }));
+    assert.equal(await f.runner.runClearance(), 'sent');
+    assert.equal(await f.runner.runClearance('work-home'), 'sent');
+    assert.equal(await f.runner.runProbe(), 'sent');
+    assert.deepEqual(f.commands, expected);
+  }
+});
+
+test('G20 tool formatting handles exact inches, zero, tiny values, and large values without exponents or -0', async () => {
+  const f = fixture({ units: 'G20', distance: 'G90' });
+  for (const [value, text] of [
+    [0, '0'], [-0, '0'], [-25.4, '-1'], [25.4, '1'], [1e-7, '0'], [-1e-7, '0'],
+  ]) {
+    f.setBody(JSON.stringify({ toolChangeZ: value }));
+    assert.equal(await f.runner.runClearance(), 'sent');
+    assert.deepEqual(f.commands.pop(), [`G20 G53 G0 G90 Z${text}`]);
+  }
+  for (const value of [1e21, 1e23]) {
+    f.setBody(JSON.stringify({ toolChangeZ: value }));
+    assert.equal(await f.runner.runClearance(), 'sent');
+    const [hugeLine] = f.commands.pop();
+    assert.match(hugeLine, /^G20 G53 G0 G90 Z\d+$/);
+  }
+  f.setBody('{}');
+  assert.equal(await f.runner.runProbe(), 'sent');
+  assert.deepEqual(f.commands.pop(), ['G20 G91', 'G38.2 Z-1.968504 F4.724409', 'G10 L20 P0 Z0.000039', 'G0 Z0.11811', 'G90']);
+});
+
+test('pending tool action cancels on a foreign serial write before parserstate updates', async () => {
+  const handlers = new Map(), commands = [];
+  const socket = { on(event, handler) { handlers.set(event, handler); return this; }, emit() {}, disconnect() {} };
+  const session = new CncjsSession({ origin: 'http://localhost', io: () => socket, schedule: () => 0, cancel() {} });
+  session.connect('token');
+  session.status = { phase: 'joined', port: 'SIMULATOR' };
+  session.workflowState = 'idle';
+  session.settings = { settings: { $13: '0', $110: '3000', $111: '3000', $112: '3000' } };
+  handlers.get('controller:state')('Grbl', {
+    status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
+    parserstate: { modal: { units: 'G20', distance: 'G90', wcs: 'G54' } },
+  });
+  let finish;
+  const library = { readToolChangeZ: () => new Promise(resolve => { finish = resolve; }) };
+  const grbl = { jogPhase: 'idle', manualReady: () => session.motionState === 'Idle',
+    macro: code => { commands.push(code); return 'sent'; } };
+  const runner = new SavedMacroRunner({ session, grbl, library });
+  const pending = runner.runClearance();
+  handlers.get('serialport:write')('G21\n', { source: 'feeder' });
+  finish(-5);
+  assert.equal(await pending, 'dropped');
+  assert.deepEqual(commands, []);
+});

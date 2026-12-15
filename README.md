@@ -144,22 +144,26 @@ ports it waits for an explicit selection. It reconnects after a network drop
 and discards pendant commands while disconnected instead of queuing them.
 
 Step distances and `$J` lines use the active G20/G21 units. Safe-Z reads the
-shared **CNCjs Tool widget → Tool change position → Z** (`tool.toolChangeZ`)
-and moves to that machine-coordinate Z in millimetres. W-Home uses that move
-before travelling to G54 X0 Y0, with no final Z move. Verify that height against
-your machine and workholding before using either key: CNCjs's unset default is
-0 mm, which is not a clearance guarantee.
+shared **CNCjs Tool widget → Tool change position → Z** (`tool.toolChangeZ`,
+stored in millimetres) and moves to that machine-coordinate Z in the
+controller's active units. W-Home uses that move before travelling to X0 Y0 in
+the active work coordinate system, with no final Z move. Verify that height
+against your machine and workholding before using either key: CNCjs's unset
+default is 0 mm, which is not a clearance guarantee.
 Probe-Z travels up to 50 mm downward at 120 mm/min and uses **CNCjs Tool widget
 → Touch plate height** (`tool.touchPlateHeight`, millimetres, unset default 0)
-to set the G54 Z offset to plate height + 0.001 mm. This is the shared Tool
-setting, not the separate Probe widget's browser-local setting.
+to set the active WCS Z offset (`G10 L20 P0`) to plate height + 0.001 mm before
+retracting 3 mm. This is the shared Tool setting, not the separate Probe
+widget's browser-local setting.
 All three keys fetch authenticated `GET /api/tool` on every press; there is no
 pendant clearance or plate-height setting. A missing property or native empty
 response uses CNCjs's default 0; malformed data, invalid numbers, negative plate
 height, failed authentication, or a failed/timed-out read send no motion.
-Stop, another key, disconnect, or controller/workflow changes while loading
-cancel the action. Safe-Z, W-Home, and Probe-Z select G21 and leave the controller
-in millimetres, so later jogs use millimetres until G20 is commanded again.
+Stop, another key, disconnect, or controller/workflow/modal changes while
+loading cancel the action. All three actions wait for known G20/G21 units and
+G90/G91 distance mode, convert CNCjs's metric values to inches when G20 is
+active instead of switching to G21, restore G90/G91 when they change distance
+mode, and leave the active work coordinate system unchanged.
 
 ## Use the standalone tester
 
@@ -187,8 +191,8 @@ while turning the wheel. The current mode appears in the operating readout.
 | Feed + / - | Feed override +1 / -1 percentage point |
 | Spindle + / - | Spindle override +1 / -1 percentage point |
 | M-Home | GRBL homing |
-| Safe-Z | Machine Z from CNCjs Tool's tool-change position (mm, unset 0) |
-| W-Home | Shared Safe-Z, then G54 X0 Y0; no final Z move |
+| Safe-Z | Machine Z from CNCjs Tool's tool-change position (unset 0) |
+| W-Home | Shared Safe-Z, then active WCS X0 Y0; no final Z move |
 | S on/off | Stop a running spindle or start it at its programmed S speed |
 | Probe-Z | Z touch probe using CNCjs Tool's shared touch plate height |
 | Continuous / Step | Select the jogging mode |
