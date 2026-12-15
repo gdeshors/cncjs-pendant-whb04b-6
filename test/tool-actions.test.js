@@ -482,7 +482,11 @@ test('pending tool action cancels on out-of-band modal changes during /api/tool 
   const fluidncMove = partialRunner.runClearance('work-home');
   partial.handlers.get('controller:state')('Grbl', {
     status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
-    parserstate: { modal: { units: 'G20', distance: 'G90', feedrate: 'G94' } },
+    parserstate: { modal: { units: 'G20', distance: 'G90', wcs: '', feedrate: 'G94' } },
+  });
+  partial.handlers.get('controller:state')('Grbl', {
+    status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
+    parserstate: { modal: { units: 'G20', distance: 'G90', wcs: null, feedrate: 'G94' } },
   });
   finishPartial(-5);
   assert.equal(await fluidncMove, 'sent');
@@ -592,9 +596,10 @@ test('missing token does not emit $G and runner.cancel aborts in-flight /api/too
   assert.equal(f.session.parserStateWaiters.size, 1);
   assert.ok(observedSignal && !observedSignal.aborted);
   runner.cancel();
+  f.logs.push('Stop completed.');
   assert.equal(observedSignal.aborted, true);
   assert.equal(await pending, 'dropped');
-  assert.equal(f.logs.at(-1), 'Safe-Z request canceled.');
+  assert.deepEqual(f.logs.slice(-2), ['Safe-Z request canceled.', 'Stop completed.']);
   assert.equal(f.session.parserStateWaiters.size, 0);
   assert.equal(f.timers.size, 1);
 });

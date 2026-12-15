@@ -94,3 +94,98 @@ test('a stalled request is aborted after one second', async () => {
   try { await assert.rejects(api.list(), /request timed out/); }
   finally { clearTimeout(keepAlive); }
 });
+
+test('caller abort during response body read reports cancellation', async () => {
+  const controller = new AbortController();
+  let readingBody;
+  const bodyStarted = new Promise(resolve => { readingBody = resolve; });
+  const api = new CncjsMacros({
+    getToken: () => 'token',
+    fetch: async (_url, { signal }) => ({
+      ok: true,
+      status: 200,
+      text: () => new Promise((_resolve, reject) => {
+        readingBody();
+        if (signal.aborted) { reject(new DOMException('aborted', 'AbortError')); return; }
+        signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+      }),
+    }),
+  });
+  const pending = api.readToolChangeZ({ signal: controller.signal });
+  await bodyStarted;
+  controller.abort();
+  await assert.rejects(pending, /CNCjs tool settings: request canceled\./);
+});
+
+test('AbortSignal.any fallback handles completion, caller abort, pre-aborted signals, and listener cleanup', async t => {
+  const originalAny = AbortSignal.any;
+  const originalTimeout = AbortSignal.timeout;
+  Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+  t.after(() => {
+    Object.defineProperty(AbortSignal, 'any', { value: originalAny, configurable: true, writable: true });
+    Object.defineProperty(AbortSignal, 'timeout', { value: originalTimeout, configurable: true, writable: true });
+  });
+
+  const trackListeners = signal => {
+    const active = new Set();
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = (type, fn, options) => { active.add(fn); return add(type, fn, options); };
+    signal.removeEventListener = (type, fn, options) => { active.delete(fn); return remove(type, fn, options); };
+    return () => active.size;
+  };
+
+  let timeoutController;
+  let timeoutListeners;
+  Object.defineProperty(AbortSignal, 'timeout', {
+    value: () => {
+      timeoutController = new AbortController();
+      timeoutListeners = trackListeners(timeoutController.signal);
+      return timeoutController.signal;
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  // 1. Normal completion disposes abort listeners on both signals.
+  const reused = new AbortController();
+  const callerListeners = trackListeners(reused.signal);
+  const api = new CncjsMacros({
+    getToken: () => 'token',
+    fetch: async () => ({ ok: true, status: 200, text: async () => '{"toolChangeZ":-5}' }),
+  });
+  assert.equal(await api.readToolChangeZ({ signal: reused.signal }), -5);
+  assert.equal(callerListeners(), 0);
+  assert.equal(timeoutListeners(), 0);
+
+  // 2. Pre-aborted caller signal short-circuits without attaching listeners to timeoutSignal.
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('already canceled'));
+  const preApi = new CncjsMacros({
+    getToken: () => 'token',
+    fetch: async (_url, { signal }) => {
+      assert.equal(signal.aborted, true);
+      throw new DOMException('aborted', 'AbortError');
+    },
+  });
+  await assert.rejects(preApi.readToolChangeZ({ signal: preAborted.signal }), /request canceled/);
+  assert.equal(timeoutListeners(), 0);
+
+  // 3. Caller abort and timeout both trigger rejection and clean up listeners.
+  for (const trigger of ['caller', 'timeout']) {
+    const caller = new AbortController();
+    const activeCaller = trackListeners(caller.signal);
+    const waitApi = new CncjsMacros({
+      getToken: () => 'token',
+      fetch: (_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    });
+    const pending = waitApi.readToolChangeZ({ signal: caller.signal });
+    if (trigger === 'caller') caller.abort(new DOMException('caller', 'AbortError'));
+    else timeoutController.abort(new DOMException('timeout', 'TimeoutError'));
+    await assert.rejects(pending, trigger === 'caller' ? /request canceled/ : /request timed out/);
+    assert.equal(activeCaller(), 0);
+    assert.equal(timeoutListeners(), 0);
+  }
+});

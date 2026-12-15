@@ -14,34 +14,37 @@ export class CncjsMacros {
   async request(path, { label = 'CNCjs macros', format = 'json', signal } = {}) {
     const token = this.getToken?.();
     if (typeof token !== 'string' || !token) throw new Error(`${label}: waiting for a session token.`);
-    const timeoutSignal = AbortSignal.timeout(1000);
-    const requestSignal = combineSignals(timeoutSignal, signal);
-    let response;
+    const combined = combineSignals(AbortSignal.timeout(1000), signal);
     try {
-      response = await this.fetch(path, {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-        signal: requestSignal,
-      });
-    } catch (error) {
-      if (signal?.aborted) throw new Error(`${label}: request canceled.`, { cause: error });
-      const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError'
-        ? 'request timed out' : 'request failed';
-      throw new Error(`${label}: ${reason}.`, { cause: error });
-    }
-    if (response.status === 404 && path.startsWith('/api/macros/')) throw new Error('CNCjs macro no longer exists. Refresh the macro list.');
-    if (!response.ok) throw new Error(`${label}: HTTP ${response.status}.`);
-    try {
-      if (format === 'json') return await response.json();
-      const body = await response.text();
-      // Native GET /api/tool sends an empty 200 body when the tool store is unset.
-      return body === '' ? {} : JSON.parse(body);
-    } catch (error) {
-      if (signal?.aborted) throw new Error(`${label}: request canceled.`, { cause: error });
-      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-        throw new Error(`${label}: request timed out.`, { cause: error });
+      let response;
+      try {
+        response = await this.fetch(path, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+          signal: combined.signal,
+        });
+      } catch (error) {
+        if (signal?.aborted) throw new Error(`${label}: request canceled.`, { cause: error });
+        const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+          ? 'request timed out' : 'request failed';
+        throw new Error(`${label}: ${reason}.`, { cause: error });
       }
-      throw new Error(`${label}: invalid JSON response.`, { cause: error });
+      if (response.status === 404 && path.startsWith('/api/macros/')) throw new Error('CNCjs macro no longer exists. Refresh the macro list.');
+      if (!response.ok) throw new Error(`${label}: HTTP ${response.status}.`);
+      try {
+        if (format === 'json') return await response.json();
+        const body = await response.text();
+        // Native GET /api/tool sends an empty 200 body when the tool store is unset.
+        return body === '' ? {} : JSON.parse(body);
+      } catch (error) {
+        if (signal?.aborted) throw new Error(`${label}: request canceled.`, { cause: error });
+        if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+          throw new Error(`${label}: request timed out.`, { cause: error });
+        }
+        throw new Error(`${label}: invalid JSON response.`, { cause: error });
+      }
+    } finally {
+      combined.dispose();
     }
   }
 
@@ -83,15 +86,23 @@ export class CncjsMacros {
 }
 
 function combineSignals(timeoutSignal, signal) {
-  if (!signal) return timeoutSignal;
-  if (typeof AbortSignal.any === 'function') return AbortSignal.any([timeoutSignal, signal]);
+  if (!signal) return { signal: timeoutSignal, dispose() {} };
+  if (typeof AbortSignal.any === 'function') return { signal: AbortSignal.any([timeoutSignal, signal]), dispose() {} };
+  if (signal.aborted) return { signal, dispose() {} };
+  if (timeoutSignal.aborted) return { signal: timeoutSignal, dispose() {} };
   const controller = new AbortController();
-  const abort = event => controller.abort(event.target.reason);
-  for (const source of [timeoutSignal, signal]) {
-    if (source.aborted) { controller.abort(source.reason); return controller.signal; }
-    source.addEventListener('abort', abort, { once: true });
-  }
-  return controller.signal;
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    timeoutSignal.removeEventListener('abort', onTimeout);
+    signal.removeEventListener('abort', onCaller);
+  };
+  const onTimeout = () => { dispose(); controller.abort(timeoutSignal.reason); };
+  const onCaller = () => { dispose(); controller.abort(signal.reason); };
+  timeoutSignal.addEventListener('abort', onTimeout, { once: true });
+  signal.addEventListener('abort', onCaller, { once: true });
+  return { signal: controller.signal, dispose };
 }
 
 function validateRecord(value) {

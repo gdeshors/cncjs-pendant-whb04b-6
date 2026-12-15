@@ -539,9 +539,10 @@ export class CncjsSession {
     if (!modal || typeof modal !== 'object') return;
     let changed = false;
     for (const key of ['units', 'distance', 'wcs', 'feedrate']) {
-      if (modal[key] === undefined) continue;
-      if (this.observedModal[key] !== undefined && this.observedModal[key] !== modal[key]) changed = true;
-      this.observedModal[key] = modal[key];
+      const value = modal[key];
+      if (typeof value !== 'string' || !value) continue;
+      if (this.observedModal[key] !== undefined && this.observedModal[key] !== value) changed = true;
+      this.observedModal[key] = value;
     }
     if (changed) this.modalObservationSequence += 1;
   }

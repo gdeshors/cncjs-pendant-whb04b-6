@@ -43,12 +43,17 @@ export class SavedMacroRunner {
     Object.assign(this, { session, grbl, library, log });
     this.intent = 0;
     this.pendingAbort = null;
+    this.pendingLabel = null;
   }
 
   cancel() {
     this.intent++;
-    this.pendingAbort?.abort();
+    const label = this.pendingLabel;
+    const abort = this.pendingAbort;
+    this.pendingLabel = null;
     this.pendingAbort = null;
+    if (label) this.log(`${label} request canceled.`);
+    abort?.abort();
   }
 
   run(id) {
@@ -105,11 +110,12 @@ export class SavedMacroRunner {
     }
     const abortController = new AbortController();
     this.pendingAbort = abortController;
+    this.pendingLabel = label;
     const { generation, motionEpoch, workflowEpoch, manualActivityEpoch, externalWriteEpoch } = this.session;
     const port = this.session.status.port;
     try {
       const record = await load({ signal: abortController.signal });
-      if (intent !== this.intent) { this.log(`${label} request canceled.`); return 'dropped'; }
+      if (intent !== this.intent) return 'dropped';
       const modalChanged = record.modalSequence !== undefined
         && record.modalSequence !== this.session.modalObservationSequence;
       if (generation !== this.session.generation || motionEpoch !== this.session.motionEpoch
@@ -125,12 +131,15 @@ export class SavedMacroRunner {
       if (result === 'sent') this.log(`${label === 'Saved macro' ? 'Saved CNCjs macro' : label} queued: ${record.name}`);
       return result;
     } catch (error) {
-      if (intent !== this.intent) { this.log(`${label} request canceled.`); return 'dropped'; }
+      if (intent !== this.intent) return 'dropped';
       this.log(`${label}: ${error.message}`);
       return 'dropped';
     } finally {
+      if (this.pendingAbort === abortController) {
+        this.pendingAbort = null;
+        this.pendingLabel = null;
+      }
       abortController.abort();
-      if (this.pendingAbort === abortController) this.pendingAbort = null;
     }
   }
 }
