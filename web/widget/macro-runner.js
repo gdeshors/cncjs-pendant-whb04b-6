@@ -1,3 +1,4 @@
+import { isValidWcs } from './cncjs-session.js';
 import { programUnits } from './grbl.js';
 import { validateMacroContent } from './macro-validation.js';
 
@@ -5,7 +6,6 @@ const PROBE_TRAVEL_MM = -50;
 const PROBE_FEED_MM_PER_MIN = 120;
 const PROBE_OFFSET_EPSILON_MM = 0.001;
 const PROBE_RETRACT_MM = 3;
-const VALID_WCS = new Set(['G54', 'G55', 'G56', 'G57', 'G58', 'G59', 'G59.1', 'G59.2', 'G59.3']);
 
 const MODAL_FIELDS = {
   units: {
@@ -17,7 +17,7 @@ const MODAL_FIELDS = {
     missing: 'waiting for known GRBL G90/G91 distance mode.',
   },
   wcs: {
-    read: modal => (VALID_WCS.has(modal?.wcs) ? modal.wcs : null),
+    read: modal => (isValidWcs(modal?.wcs) ? modal.wcs : null),
     missing: 'waiting for known GRBL G54-G59 work coordinate system.',
   },
   feedrate: {
@@ -59,29 +59,30 @@ export class SavedMacroRunner {
     });
   }
 
+  async readToolAndModal(readTool, signal) {
+    const toolPromise = readTool({ signal });
+    if (this.library.hasToken?.() === false) return [await toolPromise, null, undefined];
+    const [value, rawModal] = await Promise.all([toolPromise, this.session.queryParserState({ signal })]);
+    return [value, rawModal, rawModal?.observationSequence];
+  }
+
   runClearance(action = 'safe-z') {
     const workHome = action === 'work-home';
     const label = workHome ? 'W-Home' : 'Safe-Z';
     const required = workHome ? ['units', 'distance', 'wcs'] : ['units', 'distance'];
     return this.execute(label, async ({ signal }) => {
-      const [z, rawModal] = await Promise.all([
-        this.library.readToolChangeZ(),
-        this.session.queryParserState({ signal }),
-      ]);
+      const [z, rawModal, modalSequence] = await this.readToolAndModal(options => this.library.readToolChangeZ(options), signal);
       const { units, distance } = validateToolModal(rawModal, required);
       const content = [`${units.code} G53 G0 G90 Z${formatInUnits(z, units.scale, units.distanceDecimals)}`];
       if (workHome) content.push(`${units.code} G0 G90 X0 Y0`);
       if (distance === 'G91') content.push('G91');
-      return { name: label, content };
+      return { name: label, content, modalSequence };
     });
   }
 
   runProbe() {
     return this.execute('Probe-Z', async ({ signal }) => {
-      const [height, rawModal] = await Promise.all([
-        this.library.readTouchPlateHeight(),
-        this.session.queryParserState({ signal }),
-      ]);
+      const [height, rawModal, modalSequence] = await this.readToolAndModal(options => this.library.readTouchPlateHeight(options), signal);
       const { units, distance, feedrate } = validateToolModal(rawModal, ['units', 'distance', 'wcs', 'feedrate']);
       const content = [
         `${units.code} G91 G94`,
@@ -93,7 +94,7 @@ export class SavedMacroRunner {
       if (distance === 'G90') restore.push('G90');
       if (feedrate === 'G93') restore.push('G93');
       if (restore.length) content.push(restore.join(' '));
-      return { name: 'Probe-Z', content };
+      return { name: 'Probe-Z', content, modalSequence };
     });
   }
 
@@ -111,10 +112,13 @@ export class SavedMacroRunner {
     try {
       const record = await load({ signal: abortController.signal });
       if (intent !== this.intent) { this.log(`${label} request canceled.`); return 'dropped'; }
+      const modalChanged = record.modalSequence !== undefined
+        && record.modalSequence !== this.session.modalObservationSequence;
       if (generation !== this.session.generation || motionEpoch !== this.session.motionEpoch
         || workflowEpoch !== this.session.workflowEpoch || port !== this.session.status.port
         || manualActivityEpoch !== this.session.manualActivityEpoch
         || externalWriteEpoch !== this.session.externalWriteEpoch
+        || modalChanged
         || !this.grbl.manualReady() || this.grbl.jogPhase !== 'idle') {
         this.log(`${label} canceled: the controller changed while loading it. Press the button again when idle.`);
         return 'dropped';

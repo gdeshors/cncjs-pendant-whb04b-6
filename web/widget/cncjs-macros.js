@@ -6,17 +6,25 @@ export class CncjsMacros {
     this.notice = '';
   }
 
-  async request(path, { label = 'CNCjs macros', format = 'json' } = {}) {
+  hasToken() {
+    const token = this.getToken?.();
+    return typeof token === 'string' && token.length > 0;
+  }
+
+  async request(path, { label = 'CNCjs macros', format = 'json', signal } = {}) {
     const token = this.getToken?.();
     if (typeof token !== 'string' || !token) throw new Error(`${label}: waiting for a session token.`);
+    const timeoutSignal = AbortSignal.timeout(1000);
+    const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     let response;
     try {
       response = await this.fetch(path, {
         headers: { Authorization: `Bearer ${token}` },
         cache: 'no-store',
-        signal: AbortSignal.timeout(1000),
+        signal: requestSignal,
       });
     } catch (error) {
+      if (signal?.aborted) throw new Error(`${label}: request canceled.`, { cause: error });
       const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError'
         ? 'request timed out' : 'request failed';
       throw new Error(`${label}: ${reason}.`, { cause: error });
@@ -56,13 +64,13 @@ export class CncjsMacros {
     return record;
   }
 
-  readToolChangeZ() { return this.readToolNumber('toolChangeZ'); }
+  readToolChangeZ(options) { return this.readToolNumber('toolChangeZ', options); }
 
-  readTouchPlateHeight() { return this.readToolNumber('touchPlateHeight'); }
+  readTouchPlateHeight(options) { return this.readToolNumber('touchPlateHeight', options); }
 
-  async readToolNumber(key) {
+  async readToolNumber(key, { signal } = {}) {
     const nonnegative = key === 'touchPlateHeight';
-    const tool = await this.request('/api/tool', { label: 'CNCjs tool settings', format: 'tool-settings' });
+    const tool = await this.request('/api/tool', { label: 'CNCjs tool settings', format: 'tool-settings', signal });
     if (!tool || typeof tool !== 'object' || Array.isArray(tool)) throw new Error('CNCjs tool settings: invalid tool record.');
     if (!Object.hasOwn(tool, key)) return 0;
     const value = tool[key];

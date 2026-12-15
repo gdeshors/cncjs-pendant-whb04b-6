@@ -10,6 +10,10 @@ const REQUIRED_SETTINGS = ['$13', '$110', '$111', '$112'];
 const STOP_POLL = 250;
 const VALID_WCS = new Set(['G54', 'G55', 'G56', 'G57', 'G58', 'G59', 'G59.1', 'G59.2', 'G59.3']);
 
+export function isValidWcs(code) {
+  return VALID_WCS.has(code);
+}
+
 export function parseParserStateLine(line) {
   if (typeof line !== 'string') return null;
   const match = /^\[GC:([^\]]+)\]\s*$/.exec(line);
@@ -121,7 +125,10 @@ export class CncjsSession {
     this.jogOwner = crypto.randomUUID();
     this.latestJog = null;
     this.parserReply = 'none';
+    this.parserQueryId = 0;
     this.parserStateWaiters = new Set();
+    this.modalObservationSequence = 0;
+    this.observedModalSignature = '';
     this.replyTracking = 'unknown';
     this.activeState = '';
     this.selection = 'automatic';
@@ -154,6 +161,7 @@ export class CncjsSession {
     this.latestJog = null;
     this.serialReplies = [];
     this.parserReply = 'none';
+    this.observedModalSignature = '';
     this.replyTracking = 'unknown';
     this.cancelStopPolling();
     if (this.stopPhase !== 'idle') this.stopPhase = 'interrupted';
@@ -236,6 +244,7 @@ export class CncjsSession {
       if (type !== 'Grbl') return;
       const previousState = this.state?.status?.activeState;
       this.state = state;
+      if (state?.parserstate?.modal) this.recordObservedModal(state.parserstate.modal);
       const status = state?.status || {};
       if (status.activeState && status.activeState !== 'Idle') this.manualActivityEpoch += 1;
       const sequence = this.positionSequence;
@@ -321,6 +330,7 @@ export class CncjsSession {
         this.latestJog = null;
         this.serialReplies = [];
         this.parserReply = 'none';
+        this.observedModalSignature = '';
         this.replyTracking = this.workflowState === 'idle' ? 'synchronized' : 'unknown';
         this.motionEpoch += 1;
         this.motionState = '';
@@ -475,6 +485,7 @@ export class CncjsSession {
 
   resetReplyTracking() {
     this.clearJogReceipts();
+    this.clearParserStateWaiters('controller workflow changed while reading parser state.');
     this.latestJog = null;
     this.serialReplies = [];
     this.replyTracking = 'unknown';
@@ -490,6 +501,7 @@ export class CncjsSession {
       // Arbitrary raw/partial serial writes are not CNCjs's complete-line
       // feeder protocol; do not guess which later ACK belongs to which line.
       this.clearJogReceipts();
+      this.clearParserStateWaiters('raw serial write interrupted parser state query.');
       this.serialReplies = [];
       this.replyTracking = 'unknown';
       this.externalWriteEpoch += 1;
@@ -499,11 +511,15 @@ export class CncjsSession {
       const command = line.trim();
       // CNCjs consumes $G acknowledgements separately from the feeder. Its
       // automatic queries are not broadcast as writes at all.
-      if (command.toUpperCase().replace(/\s/g, '') === '$G') continue;
+      if (command.toUpperCase().replace(/\s/g, '') === '$G') {
+        if (context.pendantParserQuery) this.markParserQueryWritten(context.pendantParserQuery);
+        continue;
+      }
       // Bound bookkeeping if a controller stops replying. Losing correlation
       // must retain jog ownership rather than manufacture an acknowledgement.
       if (this.serialReplies.length >= 256) {
         this.clearJogReceipts();
+        this.clearParserStateWaiters('serial reply queue overflowed while reading parser state.');
         this.serialReplies = [];
         this.replyTracking = 'unknown';
       }
@@ -519,24 +535,52 @@ export class CncjsSession {
     }
   }
 
+  recordObservedModal(modal) {
+    if (!modal || typeof modal !== 'object') return;
+    const signature = `${modal.units ?? ''}|${modal.distance ?? ''}|${modal.wcs ?? ''}|${modal.feedrate ?? ''}`;
+    if (signature === this.observedModalSignature) return;
+    this.observedModalSignature = signature;
+    this.modalObservationSequence += 1;
+  }
+
   clearParserStateWaiters(message) {
     for (const waiter of [...this.parserStateWaiters]) waiter.fail(message);
   }
 
-  resolveParserStateWaiters(modal) {
-    for (const waiter of [...this.parserStateWaiters]) {
-      if (waiter.pendingBefore > 0) continue;
-      waiter.succeed(modal);
+  markParserQueryWritten(id) {
+    for (const waiter of this.parserStateWaiters) {
+      if (waiter.id !== id || waiter.written) continue;
+      waiter.written = true;
+      waiter.pendingBefore = this.serialReplies.length;
     }
   }
 
+  resolveParserStateWaiters(modal) {
+    const result = { ...modal, observationSequence: this.modalObservationSequence };
+    for (const waiter of [...this.parserStateWaiters]) {
+      if (!waiter.written || waiter.pendingBefore > 0) continue;
+      waiter.succeed(result);
+    }
+  }
+
+  failEligibleParserStateWaiter(line) {
+    for (const waiter of [...this.parserStateWaiters]) {
+      if (!waiter.written || waiter.pendingBefore > 0) continue;
+      waiter.fail(`controller ${line.trim()} while reading parser state ($G).`);
+      return true;
+    }
+    return false;
+  }
+
   queryParserState({ timeout = 1000, signal } = {}) {
-    if (!this.socket?.connected || this.status.phase !== 'joined' || this.stopPhase !== 'idle') {
+    if (!this.socket?.connected || this.status.phase !== 'joined' || this.stopPhase !== 'idle'
+      || jogWorkflowState(this) !== 'idle' || liveActiveState(this) !== 'Idle') {
       return Promise.reject(new Error('waiting for a joined idle GRBL controller.'));
     }
     if (signal?.aborted) return Promise.reject(new Error('parser state query canceled.'));
     return new Promise((resolve, reject) => {
       let timer = null;
+      const id = `${this.jogOwner}:${this.generation}:${++this.parserQueryId}`;
       const cleanup = () => {
         this.parserStateWaiters.delete(waiter);
         if (timer !== null) this.cancel(timer);
@@ -545,16 +589,23 @@ export class CncjsSession {
       };
       const onAbort = () => { cleanup(); reject(new Error('parser state query canceled.')); };
       const waiter = {
-        pendingBefore: this.replyTracking === 'synchronized' ? this.serialReplies.length : 0,
+        id,
+        written: false,
+        pendingBefore: 0,
         succeed(modal) { cleanup(); resolve(modal); },
         fail(message) { cleanup(); reject(new Error(message)); },
       };
-      this.parserStateWaiters.add(waiter);
-      signal?.addEventListener('abort', onAbort, { once: true });
-      // CncjsSession's schedule may be setInterval (timers.repeat); cleanup cancels it on first tick.
-      timer = this.schedule(() => waiter.fail('timed out waiting for GRBL parser state ($G).'), timeout);
-      // Use CNCjs's direct writeln RPC so $G sets replyParserState and never stalls the feeder.
-      this.socket.emit('writeln', this.status.port, '$G');
+      try {
+        this.parserStateWaiters.add(waiter);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        // CncjsSession's schedule may be setInterval (timers.repeat); cleanup cancels it on first tick.
+        timer = this.schedule(() => waiter.fail('timed out waiting for GRBL parser state ($G).'), timeout);
+        // Use CNCjs's direct writeln RPC so $G sets replyParserState and never stalls the feeder.
+        this.socket.emit('writeln', this.status.port, '$G', { pendantParserQuery: id });
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
   }
 
@@ -563,13 +614,18 @@ export class CncjsSession {
     if (line.startsWith('[GC:')) {
       this.parserReply = 'pending';
       const modal = parseParserStateLine(line);
-      if (modal) this.resolveParserStateWaiters(modal);
+      if (modal) {
+        this.recordObservedModal(modal);
+        this.resolveParserStateWaiters(modal);
+      }
       return;
     }
-    if (!/^ok\s*$/.test(line) && !/^error:\d+(?:\s|$)/.test(line)) return;
+    const isError = /^error:\d+(?:\s|$)/.test(line);
+    if (!/^ok\s*$/.test(line) && !isError) return;
     if (this.parserReply === 'pending') { this.parserReply = 'none'; return; }
+    if (isError && this.failEligibleParserStateWaiter(line)) return;
     for (const waiter of this.parserStateWaiters) {
-      if (waiter.pendingBefore > 0) waiter.pendingBefore -= 1;
+      if (waiter.written && waiter.pendingBefore > 0) waiter.pendingBefore -= 1;
     }
     const pending = this.serialReplies.shift();
     if (!pending?.receipt || pending.receipt.state !== 'written') return;
@@ -598,7 +654,10 @@ export class CncjsSession {
       this.startStopPolling();
     }
     if (directive === 'feeder:stop' || directive === 'reset') this.clearJogReceipts();
-    if (directive === 'reset') this.replyTracking = 'unknown';
+    if (directive === 'reset') {
+      this.clearParserStateWaiters('controller reset canceled parser state query.');
+      this.replyTracking = 'unknown';
+    }
     if (context) this.socket.emit('command', this.status.port, directive, data, context);
     if (!context) this.socket.emit('command', this.status.port, directive, data);
     return 'sent';

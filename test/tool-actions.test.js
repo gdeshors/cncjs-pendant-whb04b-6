@@ -44,7 +44,7 @@ function sessionFixture({ gcLine = '[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]',
     emit(event, ...args) {
       emitted.push([event, ...args]);
       if (autoReplyGc && event === 'writeln' && args[1] === '$G') {
-        handlers.get('serialport:write')?.('$G\n', { source: 'client' });
+        handlers.get('serialport:write')?.('$G\n', { source: 'client', ...args[2] });
         handlers.get('serialport:read')?.(gcLine);
         handlers.get('serialport:read')?.('ok');
       }
@@ -62,8 +62,7 @@ function sessionFixture({ gcLine = '[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]',
   session.workflowState = 'idle';
   session.settings = { settings: { $13: '0', $110: '3000', $111: '3000', $112: '3000' } };
   return { handlers, commands, emitted, logs, timers, socket, session,
-    setGc(line) { gcLine = line; },
-    fireTimers() { for (const [id, { fn }] of [...timers]) { if (timers.has(id)) fn(); } } };
+    fireParserTimers() { for (const [id, { fn }] of [...timers]) { if (id !== 1 && timers.has(id)) fn(); } } };
 }
 
 const actions = [
@@ -395,10 +394,10 @@ test('tool actions query live $G via writeln and ignore stale pre-press cached p
   assert.equal(await runner.runClearance(), 'sent');
   assert.equal(await runner.runClearance('work-home'), 'sent');
   assert.equal(await runner.runProbe(), 'sent');
-  assert.deepEqual(f.emitted.filter(([event]) => event === 'writeln'), [
-    ['writeln', 'SIMULATOR', '$G'],
-    ['writeln', 'SIMULATOR', '$G'],
-    ['writeln', 'SIMULATOR', '$G'],
+  assert.deepEqual(f.emitted.filter(([event]) => event === 'writeln').map(([, port, data]) => [port, data]), [
+    ['SIMULATOR', '$G'],
+    ['SIMULATOR', '$G'],
+    ['SIMULATOR', '$G'],
   ]);
   assert.deepEqual(f.commands, [
     ['G20 G53 G0 G90 Z-0.19685', 'G91'],
@@ -407,9 +406,9 @@ test('tool actions query live $G via writeln and ignore stale pre-press cached p
   ]);
 });
 
-test('queryParserState waits past a stale overlapping [GC:] reply while an earlier synchronized write is unacknowledged', async () => {
+test('queryParserState ignores stale [GC:] before our $G echo and while an earlier write is unacknowledged even when unsynchronized', async () => {
   const f = sessionFixture({ autoReplyGc: false });
-  f.handlers.get('serialport:read')('Grbl 1.1h [\'$\' for help]');
+  assert.equal(f.session.replyTracking, 'unknown');
   f.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
   // Earlier G20 write is on the wire, not yet acknowledged with ok.
   f.handlers.get('serialport:write')('G20\n', { source: 'client' });
@@ -418,7 +417,13 @@ test('queryParserState waits past a stale overlapping [GC:] reply while an earli
     macro: code => { f.commands.push(code); return 'sent'; } };
   const runner = new SavedMacroRunner({ session: f.session, grbl, library, log: m => f.logs.push(m) });
   const pending = runner.runClearance();
-  // Stale [GC:] from CNCjs's earlier background $G arrives before G20's ok and must be ignored.
+  const [, , , context] = f.emitted.find(([event]) => event === 'writeln');
+  // Stale [GC:] arriving BEFORE our $G write echo must be ignored.
+  f.handlers.get('serialport:read')('[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]');
+  f.handlers.get('serialport:read')('ok');
+  // Now our $G write echo arrives while G20\n is still awaiting its ok.
+  f.handlers.get('serialport:write')('$G\n', { source: 'client', ...context });
+  // Another stale [GC:] arriving before G20's ok must still be ignored.
   f.handlers.get('serialport:read')('[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]');
   f.handlers.get('serialport:read')('ok');
   // Now G20's ok arrives, followed by our fresh [GC:] showing G20.
@@ -427,6 +432,54 @@ test('queryParserState waits past a stale overlapping [GC:] reply while an earli
   f.handlers.get('serialport:read')('ok');
   assert.equal(await pending, 'sent');
   assert.deepEqual(f.commands, [['G20 G53 G0 G90 Z-0.19685']]);
+});
+
+test('GRBL error:N on $G fails the eligible waiter immediately without misaligning later serialReplies', async () => {
+  const f = sessionFixture({ autoReplyGc: false });
+  f.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+  const query = f.session.queryParserState();
+  const [, , , context] = f.emitted.find(([event]) => event === 'writeln');
+  f.handlers.get('serialport:write')('$G\n', { source: 'client', ...context });
+  // A later write queues behind $G; error:9 belongs to $G and must not shift that write.
+  f.handlers.get('serialport:write')('G0 X1\n', { source: 'feeder' });
+  assert.equal(f.session.serialReplies.length, 1);
+  f.handlers.get('serialport:read')('error:9');
+  await assert.rejects(query, /error:9/);
+  assert.equal(f.session.serialReplies.length, 1);
+  assert.equal(f.session.parserStateWaiters.size, 0);
+  assert.equal(f.timers.size, 1);
+  f.handlers.get('serialport:read')('ok');
+  assert.equal(f.session.serialReplies.length, 0);
+});
+
+test('pending tool action cancels on out-of-band modal changes during /api/tool without canceling on matching catch-up', async () => {
+  const f = sessionFixture({ gcLine: '[GC:G0 G54 G17 G20 G90 G94 M5 M9 T0 F0 S0]' });
+  f.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+  let finish;
+  const library = { readToolChangeZ: () => new Promise(resolve => { finish = resolve; }) };
+  const grbl = { jogPhase: 'idle', manualReady: () => f.session.motionState === 'Idle',
+    macro: code => { f.commands.push(code); return 'sent'; } };
+  const runner = new SavedMacroRunner({ session: f.session, grbl, library, log: m => f.logs.push(m) });
+
+  // Matching controller:state catch-up does not cancel.
+  const matching = runner.runClearance();
+  f.handlers.get('controller:state')('Grbl', {
+    status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
+    parserstate: { modal: { units: 'G20', distance: 'G90', wcs: 'G54', feedrate: 'G94' } },
+  });
+  finish(-5);
+  assert.equal(await matching, 'sent');
+  assert.deepEqual(f.commands.pop(), ['G20 G53 G0 G90 Z-0.19685']);
+
+  // Out-of-band modal change (e.g. FluidNC WebUI without serialport:write) cancels.
+  const outOfBand = runner.runClearance();
+  f.handlers.get('controller:state')('Grbl', {
+    status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
+    parserstate: { modal: { units: 'G21', distance: 'G90', wcs: 'G54', feedrate: 'G94' } },
+  });
+  finish(-5);
+  assert.equal(await outOfBand, 'dropped');
+  assert.deepEqual(f.commands, []);
 });
 
 test('pending tool action cancels on a foreign serial write or $G timeout without dangling timers', async () => {
@@ -439,6 +492,8 @@ test('pending tool action cancels on a foreign serial write or $G timeout withou
   const runner = new SavedMacroRunner({ session: f.session, grbl, library, log: m => f.logs.push(m) });
 
   const foreignPending = runner.runClearance();
+  const [, , , context] = f.emitted.find(([event]) => event === 'writeln');
+  f.handlers.get('serialport:write')('$G\n', { source: 'client', ...context });
   f.handlers.get('serialport:read')('[GC:G0 G54 G17 G20 G90 G94 M5 M9 T0 F0 S0]');
   f.handlers.get('serialport:read')('ok');
   f.handlers.get('serialport:write')('G21\n', { source: 'feeder' });
@@ -448,11 +503,80 @@ test('pending tool action cancels on a foreign serial write or $G timeout withou
 
   const timeoutPending = runner.runClearance();
   finish(-5);
-  // Only the $G waiter timer should be armed besides the discovery timer (id 1).
   assert.equal(f.timers.size, 2);
-  for (const [id, { fn }] of [...f.timers]) { if (id !== 1) fn(); }
+  f.fireParserTimers();
   assert.equal(await timeoutPending, 'dropped');
   assert.match(f.logs.at(-1), /timed out waiting for GRBL parser state/);
   assert.equal(f.timers.size, 1);
   assert.deepEqual(f.commands, []);
+});
+
+test('queryParserState enforces idle preconditions and cleans up on abort, reset, clear, stop, workflow, raw write, and emit throw', async () => {
+  const f = sessionFixture({ autoReplyGc: false });
+  // Not Idle yet -> rejects without emitting writeln.
+  await assert.rejects(f.session.queryParserState(), /idle/);
+  f.handlers.get('serialport:read')('<Alarm|MPos:0,0,0>');
+  await assert.rejects(f.session.queryParserState(), /idle/);
+  f.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+  f.session.workflowState = 'running';
+  await assert.rejects(f.session.queryParserState(), /idle/);
+  assert.equal(f.emitted.filter(([event]) => event === 'writeln').length, 0);
+
+  for (const cause of ['abort', 'clear', 'stop', 'grbl-reset', 'workflow', 'raw-write', 'command-reset']) {
+    const s = sessionFixture({ autoReplyGc: false });
+    s.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+    const controller = new AbortController();
+    const pending = s.session.queryParserState({ signal: controller.signal });
+    assert.equal(s.session.parserStateWaiters.size, 1);
+    assert.equal(s.timers.size, 2);
+    if (cause === 'abort') controller.abort();
+    if (cause === 'clear') s.session.clear();
+    if (cause === 'stop') s.session.stop();
+    if (cause === 'grbl-reset') s.handlers.get('serialport:read')('Grbl 1.1h');
+    if (cause === 'workflow') s.handlers.get('workflow:state')('running');
+    if (cause === 'raw-write') s.handlers.get('serialport:write')('G20\r', { source: 'client' });
+    if (cause === 'command-reset') s.session.command('reset');
+    await assert.rejects(pending);
+    assert.equal(s.session.parserStateWaiters.size, 0, cause);
+    assert.equal(s.timers.size, cause === 'stop' ? 2 : 1, cause);
+  }
+
+  // Synchronous throw inside socket.emit cleans up waiter and timer.
+  const failing = sessionFixture({ autoReplyGc: false });
+  failing.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+  failing.socket.emit = () => { throw new Error('socket closed'); };
+  await assert.rejects(failing.session.queryParserState(), /socket closed/);
+  assert.equal(failing.session.parserStateWaiters.size, 0);
+  assert.equal(failing.timers.size, 1);
+});
+
+test('missing token does not emit $G and runner.cancel aborts in-flight /api/tool fetch', async () => {
+  const f = sessionFixture({ autoReplyGc: false });
+  f.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+  let token = null, observedSignal = null;
+  const library = new CncjsMacros({
+    getToken: () => token,
+    fetch: async (_url, options) => {
+      observedSignal = options.signal;
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+      });
+    },
+  });
+  const grbl = { jogPhase: 'idle', manualReady: () => f.session.motionState === 'Idle',
+    macro: code => { f.commands.push(code); return 'sent'; } };
+  const runner = new SavedMacroRunner({ session: f.session, grbl, library, log: m => f.logs.push(m) });
+
+  assert.equal(await runner.runClearance(), 'dropped');
+  assert.equal(f.emitted.filter(([event]) => event === 'writeln').length, 0);
+
+  token = 'valid';
+  const pending = runner.runClearance();
+  assert.equal(f.session.parserStateWaiters.size, 1);
+  assert.ok(observedSignal && !observedSignal.aborted);
+  runner.cancel();
+  assert.equal(observedSignal.aborted, true);
+  assert.equal(await pending, 'dropped');
+  assert.equal(f.session.parserStateWaiters.size, 0);
+  assert.equal(f.timers.size, 1);
 });
