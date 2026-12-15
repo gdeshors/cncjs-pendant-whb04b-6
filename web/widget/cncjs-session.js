@@ -128,7 +128,7 @@ export class CncjsSession {
     this.parserQueryId = 0;
     this.parserStateWaiters = new Set();
     this.modalObservationSequence = 0;
-    this.observedModalSignature = '';
+    this.observedModal = {};
     this.replyTracking = 'unknown';
     this.activeState = '';
     this.selection = 'automatic';
@@ -161,7 +161,7 @@ export class CncjsSession {
     this.latestJog = null;
     this.serialReplies = [];
     this.parserReply = 'none';
-    this.observedModalSignature = '';
+    this.observedModal = {};
     this.replyTracking = 'unknown';
     this.cancelStopPolling();
     if (this.stopPhase !== 'idle') this.stopPhase = 'interrupted';
@@ -330,7 +330,7 @@ export class CncjsSession {
         this.latestJog = null;
         this.serialReplies = [];
         this.parserReply = 'none';
-        this.observedModalSignature = '';
+        this.observedModal = {};
         this.replyTracking = this.workflowState === 'idle' ? 'synchronized' : 'unknown';
         this.motionEpoch += 1;
         this.motionState = '';
@@ -537,10 +537,14 @@ export class CncjsSession {
 
   recordObservedModal(modal) {
     if (!modal || typeof modal !== 'object') return;
-    const signature = `${modal.units ?? ''}|${modal.distance ?? ''}|${modal.wcs ?? ''}|${modal.feedrate ?? ''}`;
-    if (signature === this.observedModalSignature) return;
-    this.observedModalSignature = signature;
-    this.modalObservationSequence += 1;
+    let changed = false;
+    for (const key of ['units', 'distance', 'wcs', 'feedrate']) {
+      const value = modal[key];
+      if (typeof value !== 'string' || !value) continue;
+      if (this.observedModal[key] !== undefined && this.observedModal[key] !== value) changed = true;
+      this.observedModal[key] = value;
+    }
+    if (changed) this.modalObservationSequence += 1;
   }
 
   clearParserStateWaiters(message) {
@@ -549,8 +553,8 @@ export class CncjsSession {
 
   markParserQueryWritten(id) {
     for (const waiter of this.parserStateWaiters) {
-      if (waiter.id !== id || waiter.written) continue;
-      waiter.written = true;
+      if (waiter.id !== id || waiter.state === 'written') continue;
+      waiter.state = 'written';
       waiter.pendingBefore = this.serialReplies.length;
     }
   }
@@ -558,14 +562,14 @@ export class CncjsSession {
   resolveParserStateWaiters(modal) {
     const result = { ...modal, observationSequence: this.modalObservationSequence };
     for (const waiter of [...this.parserStateWaiters]) {
-      if (!waiter.written || waiter.pendingBefore > 0) continue;
+      if (waiter.state !== 'written' || waiter.pendingBefore > 0) continue;
       waiter.succeed(result);
     }
   }
 
   failEligibleParserStateWaiter(line) {
     for (const waiter of [...this.parserStateWaiters]) {
-      if (!waiter.written || waiter.pendingBefore > 0) continue;
+      if (waiter.state !== 'written' || waiter.pendingBefore > 0) continue;
       waiter.fail(`controller ${line.trim()} while reading parser state ($G).`);
       return true;
     }
@@ -590,7 +594,7 @@ export class CncjsSession {
       const onAbort = () => { cleanup(); reject(new Error('parser state query canceled.')); };
       const waiter = {
         id,
-        written: false,
+        state: 'sending',
         pendingBefore: 0,
         succeed(modal) { cleanup(); resolve(modal); },
         fail(message) { cleanup(); reject(new Error(message)); },
@@ -625,7 +629,7 @@ export class CncjsSession {
     if (this.parserReply === 'pending') { this.parserReply = 'none'; return; }
     if (isError && this.failEligibleParserStateWaiter(line)) return;
     for (const waiter of this.parserStateWaiters) {
-      if (waiter.written && waiter.pendingBefore > 0) waiter.pendingBefore -= 1;
+      if (waiter.state === 'written' && waiter.pendingBefore > 0) waiter.pendingBefore -= 1;
     }
     const pending = this.serialReplies.shift();
     if (!pending?.receipt || pending.receipt.state !== 'written') return;
