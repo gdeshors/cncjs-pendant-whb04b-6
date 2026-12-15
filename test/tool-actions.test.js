@@ -461,7 +461,7 @@ test('pending tool action cancels on out-of-band modal changes during /api/tool 
     macro: code => { f.commands.push(code); return 'sent'; } };
   const runner = new SavedMacroRunner({ session: f.session, grbl, library, log: m => f.logs.push(m) });
 
-  // Matching controller:state catch-up does not cancel.
+  // Matching controller:state catch-up (including partial FluidNC G59.1 where CNCjs omits wcs) does not cancel.
   const matching = runner.runClearance();
   f.handlers.get('controller:state')('Grbl', {
     status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
@@ -470,6 +470,23 @@ test('pending tool action cancels on out-of-band modal changes during /api/tool 
   finish(-5);
   assert.equal(await matching, 'sent');
   assert.deepEqual(f.commands.pop(), ['G20 G53 G0 G90 Z-0.19685']);
+
+  const partial = sessionFixture({ gcLine: '[GC:G0 G59.1 G17 G20 G90 G94 M5 M9 T0 F0 S0]' });
+  partial.handlers.get('serialport:read')('<Idle|MPos:0,0,0>');
+  let finishPartial;
+  const partialRunner = new SavedMacroRunner({
+    session: partial.session,
+    grbl: { jogPhase: 'idle', manualReady: () => partial.session.motionState === 'Idle', macro: code => { partial.commands.push(code); return 'sent'; } },
+    library: { readToolChangeZ: () => new Promise(resolve => { finishPartial = resolve; }) },
+  });
+  const fluidncMove = partialRunner.runClearance('work-home');
+  partial.handlers.get('controller:state')('Grbl', {
+    status: { activeState: 'Idle', mpos: { x: 0, y: 0, z: 0 } },
+    parserstate: { modal: { units: 'G20', distance: 'G90', feedrate: 'G94' } },
+  });
+  finishPartial(-5);
+  assert.equal(await fluidncMove, 'sent');
+  assert.deepEqual(partial.commands, [['G20 G53 G0 G90 Z-0.19685', 'G20 G0 G90 X0 Y0']]);
 
   // Out-of-band modal change (e.g. FluidNC WebUI without serialport:write) cancels.
   const outOfBand = runner.runClearance();
@@ -577,6 +594,7 @@ test('missing token does not emit $G and runner.cancel aborts in-flight /api/too
   runner.cancel();
   assert.equal(observedSignal.aborted, true);
   assert.equal(await pending, 'dropped');
+  assert.equal(f.logs.at(-1), 'Safe-Z request canceled.');
   assert.equal(f.session.parserStateWaiters.size, 0);
   assert.equal(f.timers.size, 1);
 });

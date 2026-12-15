@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- Canceling an in-flight Safe-Z, W-Home, or Probe-Z read (for example by pressing Stop) still logs `<Action> request canceled.` when the aborted `/api/tool` fetch or `$G` query rejects.
+- Partial `controller:state` broadcasts (such as CNCjs omitting `wcs` on FluidNC `G59.1`–`G59.3`) no longer falsely cancel in-flight Safe-Z, W-Home, or Probe-Z reads.
+- Added fallback signal combining in `CncjsMacros` when `AbortSignal.any()` is unavailable and report caller aborts during body reads as cancellations.
+
 ## [3.3.3] - 2026-12-14
 
 ### Fixed

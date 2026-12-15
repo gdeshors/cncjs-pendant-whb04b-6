@@ -15,7 +15,7 @@ export class CncjsMacros {
     const token = this.getToken?.();
     if (typeof token !== 'string' || !token) throw new Error(`${label}: waiting for a session token.`);
     const timeoutSignal = AbortSignal.timeout(1000);
-    const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+    const requestSignal = combineSignals(timeoutSignal, signal);
     let response;
     try {
       response = await this.fetch(path, {
@@ -37,6 +37,7 @@ export class CncjsMacros {
       // Native GET /api/tool sends an empty 200 body when the tool store is unset.
       return body === '' ? {} : JSON.parse(body);
     } catch (error) {
+      if (signal?.aborted) throw new Error(`${label}: request canceled.`, { cause: error });
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw new Error(`${label}: request timed out.`, { cause: error });
       }
@@ -79,6 +80,18 @@ export class CncjsMacros {
     }
     return value;
   }
+}
+
+function combineSignals(timeoutSignal, signal) {
+  if (!signal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([timeoutSignal, signal]);
+  const controller = new AbortController();
+  const abort = event => controller.abort(event.target.reason);
+  for (const source of [timeoutSignal, signal]) {
+    if (source.aborted) { controller.abort(source.reason); return controller.signal; }
+    source.addEventListener('abort', abort, { once: true });
+  }
+  return controller.signal;
 }
 
 function validateRecord(value) {

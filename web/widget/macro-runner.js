@@ -60,10 +60,8 @@ export class SavedMacroRunner {
   }
 
   async readToolAndModal(readTool, signal) {
-    const toolPromise = readTool({ signal });
-    if (this.library.hasToken?.() === false) return [await toolPromise, null, undefined];
-    const [value, rawModal] = await Promise.all([toolPromise, this.session.queryParserState({ signal })]);
-    return [value, rawModal, rawModal?.observationSequence];
+    if (this.library.hasToken?.() === false) return [await readTool({ signal }), null];
+    return Promise.all([readTool({ signal }), this.session.queryParserState({ signal })]);
   }
 
   runClearance(action = 'safe-z') {
@@ -71,18 +69,18 @@ export class SavedMacroRunner {
     const label = workHome ? 'W-Home' : 'Safe-Z';
     const required = workHome ? ['units', 'distance', 'wcs'] : ['units', 'distance'];
     return this.execute(label, async ({ signal }) => {
-      const [z, rawModal, modalSequence] = await this.readToolAndModal(options => this.library.readToolChangeZ(options), signal);
+      const [z, rawModal] = await this.readToolAndModal(options => this.library.readToolChangeZ(options), signal);
       const { units, distance } = validateToolModal(rawModal, required);
       const content = [`${units.code} G53 G0 G90 Z${formatInUnits(z, units.scale, units.distanceDecimals)}`];
       if (workHome) content.push(`${units.code} G0 G90 X0 Y0`);
       if (distance === 'G91') content.push('G91');
-      return { name: label, content, modalSequence };
+      return { name: label, content, modalSequence: rawModal?.observationSequence };
     });
   }
 
   runProbe() {
     return this.execute('Probe-Z', async ({ signal }) => {
-      const [height, rawModal, modalSequence] = await this.readToolAndModal(options => this.library.readTouchPlateHeight(options), signal);
+      const [height, rawModal] = await this.readToolAndModal(options => this.library.readTouchPlateHeight(options), signal);
       const { units, distance, feedrate } = validateToolModal(rawModal, ['units', 'distance', 'wcs', 'feedrate']);
       const content = [
         `${units.code} G91 G94`,
@@ -94,7 +92,7 @@ export class SavedMacroRunner {
       if (distance === 'G90') restore.push('G90');
       if (feedrate === 'G93') restore.push('G93');
       if (restore.length) content.push(restore.join(' '));
-      return { name: 'Probe-Z', content, modalSequence };
+      return { name: 'Probe-Z', content, modalSequence: rawModal?.observationSequence };
     });
   }
 
@@ -127,7 +125,8 @@ export class SavedMacroRunner {
       if (result === 'sent') this.log(`${label === 'Saved macro' ? 'Saved CNCjs macro' : label} queued: ${record.name}`);
       return result;
     } catch (error) {
-      if (intent === this.intent) this.log(`${label}: ${error.message}`);
+      if (intent !== this.intent) { this.log(`${label} request canceled.`); return 'dropped'; }
+      this.log(`${label}: ${error.message}`);
       return 'dropped';
     } finally {
       abortController.abort();
