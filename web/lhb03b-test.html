@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>LHB03B - Driver Test</title>
+</head>
+<body>
+
+<h1>LHB03B - Driver Test</h1>
+
+<button id="connect">Connecter</button>
+<button id="disconnect">Déconnecter</button>
+
+<pre id="output"></pre>
+
+<script type="module">
+import {
+    LHB03BWebHID
+} from './lhb03b-webhid.js';
+
+const output = document.getElementById('output');
+
+const pendant = new LHB03BWebHID();
+
+pendant.addEventListener('attach', () => {
+    output.textContent += 'Connected\n';
+});
+
+pendant.addEventListener('remove', () => {
+    output.textContent += 'Disconnected\n';
+});
+
+pendant.addEventListener('use', event => {
+    const data = event.detail;
+
+    output.textContent += JSON.stringify({
+        button: data.firstKey,
+        secondary: data.secondKey,
+        axis: data.leftDial,
+        step: data.rightDial,
+        jog: data.jog
+    }) + '\n';
+});
+
+document.getElementById('connect').onclick = () => {
+    pendant.requestDevice().catch(console.error);
+};
+
+document.getElementById('disconnect').onclick = () => {
+    pendant.destroy().catch(console.error);
+};
+</script>
+
+</body>
+</html>

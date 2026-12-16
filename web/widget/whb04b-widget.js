@@ -28,6 +28,7 @@ import { MacroSettings } from './macro-settings.js';
 import { wireHelpToggle } from './help-toggle.js';
 import { CncjsMacros } from './cncjs-macros.js';
 import { SavedMacroRunner } from './macro-runner.js';
+import { LHB03BWebHID } from '../lhb03b-webhid.js';
 
 //---------------------------------------------------------------------------
 // Credential + context acquisition from the parent frame
@@ -113,6 +114,16 @@ let link = DEFAULT_LINK;
 // null while the transport is being switched.
 let pendant = null;
 let pendantEpoch = 0;
+const MODEL_KEY = 'cncjs.pendant.model';
+
+let pendantModel =
+    localStorage.getItem(MODEL_KEY) === 'lhb03b'
+        ? 'lhb03b'
+        : 'whb04b';
+
+function isLHB03B() {
+    return pendantModel === 'lhb03b';
+}
 // Every widget timer runs in a Worker so a hidden tab does not throttle it.
 const timers = createWorkerTimers({ log: message => log(message) });
 const oneShotTimers = { schedule: timers.schedule, cancel: timers.cancel };
@@ -169,6 +180,7 @@ let displayError = '';
 let displayNotice = '';
 async function onControllerState(type, state) {
   refreshJogUI();
+  if (isLHB03B()) return;
   if (!pendant?.connected) return;
   try {
     const unsupportedAxes = [0x14, 0x15, 0x16].includes(controls.axisCode);
@@ -191,6 +203,18 @@ async function onControllerState(type, state) {
 }
 
 function handleInput(d) {
+
+  if (isLHB03B()) {
+      // Diagnostic uniquement : aucune commande CNCjs.
+      $('k1').textContent = d.firstKey;
+      $('k2').textContent = d.secondKey;
+      $('ld').textContent = d.leftDial;
+      $('rd').textContent = d.rightDial;
+      $('jog').textContent = String(d.jog);
+
+      return;
+  }
+
   const previousAxis = controls.axisCode;
   // WebHID loses the pendant while hidden; the sidecar keeps jogging.
   if (!document.hidden || hiddenTabPolicy(pendant) === 'keep-working') controls.handleInput(d);
@@ -212,9 +236,14 @@ function releasePendantInput() { controls.suspend(); grbl.clearOverrides(); cont
 
 // Listeners ignore a transport that has since been replaced.
 function startPendant() {
-  const current = createPendant(link, oneShotTimers);
+  const current = isLHB03B()
+    ? new LHB03BWebHID(oneShotTimers)
+    : createPendant(link, oneShotTimers);
   pendant = current;
-  const transport = transportOf(current);
+  const transport = isLHB03B()
+    ? 'webhid'
+    : transportOf(current);
+  $('transport').disabled = isLHB03B();
   const own = handler => (e) => { if (pendant === current) handler(e); };
   current.addEventListener('attach', own(() => {
     refreshPendantPill();
@@ -255,6 +284,7 @@ async function switchPendant(next) {
 }
 
 function wireUI() {
+  console.log("hello");
   $('connect').onclick = async () => {
     try {
       const outcome = await connectPendant(pendant);
@@ -279,6 +309,7 @@ function wireUI() {
   };
   // The link has its own storage key; a transport change replaces the driver.
   const saveLink = () => {
+    if (isLHB03B()) return;
     let next;
     try { next = parseLink({ transport: $('transport').value, sidecarUrl: $('sidecarUrl').value.trim() }); }
     catch (error) { rejected(error); return; }
@@ -316,6 +347,28 @@ function wireUI() {
   $('spindleIncrement').value = controls.config.spindleIncrement;
   $('largeSteps').value = controls.config.largeSteps;
   for (const id of ['spindleIncrement', 'largeSteps']) $(id).addEventListener('input', save);
+
+  $('pendantModel').value = pendantModel;
+
+  $('pendantModel').addEventListener('change', async (event) => {
+      const nextModel = event.target.value;
+
+      if (nextModel === pendantModel) return;
+
+      pendantModel = nextModel;
+      localStorage.setItem(MODEL_KEY, pendantModel);
+
+      // Le LHB03B ne prend pas encore en charge Sidecar.
+      if (isLHB03B()) {
+          $('transport').value = 'webhid';
+      }
+
+      await switchPendant(
+          isLHB03B()
+              ? { ...link, transport: 'webhid' }
+              : link
+      );
+  });
 }
 
 function boot() {

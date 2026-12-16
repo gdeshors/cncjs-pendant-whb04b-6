@@ -79,7 +79,16 @@
     <span id="portPill" class="pill bad">no port</span>
   </div>
   <div class="row">
-    <button id="connect" type="button">Connect pendant</button>
+    <label for="pendantModel">Pendant :</label>
+
+    <select id="pendantModel">
+      <option value="lhb03b">LHB03B-3</option>
+      <option value="whb04b">WHB04B-6</option>
+    </select>
+
+    <button id="connect" type="button">
+      Connect pendant
+    </button>
   </div>
   <dl class="readout" aria-label="Pendant operating readout">
     <div><dt>Mode<button id="modeHelpToggle" class="help-toggle" type="button" aria-label="Mode help" aria-controls="modeHelp" aria-expanded="false">i</button></dt><dd id="mode">step</dd></div>
