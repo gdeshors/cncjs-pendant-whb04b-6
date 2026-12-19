@@ -205,14 +205,15 @@ async function onControllerState(type, state) {
 function handleInput(d) {
 
   if (isLHB03B()) {
-      // Diagnostic uniquement : aucune commande CNCjs.
-      $('k1').textContent = d.firstKey;
-      $('k2').textContent = d.secondKey;
-      $('ld').textContent = d.leftDial;
-      $('rd').textContent = d.rightDial;
-      $('jog').textContent = String(d.jog);
+    controls.handleInput(d);
 
-      return;
+    $('k1').textContent = d.firstKey;
+    $('k2').textContent = d.secondKey;
+    $('ld').textContent = d.leftDial;
+    $('rd').textContent = d.rightDial;
+    $('jog').textContent = String(d.jog);
+
+    return;
   }
 
   const previousAxis = controls.axisCode;
@@ -356,6 +357,7 @@ function wireUI() {
       if (nextModel === pendantModel) return;
 
       pendantModel = nextModel;
+      controls.setModel(pendantModel);
       localStorage.setItem(MODEL_KEY, pendantModel);
 
       // Le LHB03B ne prend pas encore en charge Sidecar.
@@ -372,6 +374,7 @@ function wireUI() {
 }
 
 function boot() {
+  controls.setModel(pendantModel);
   wireUI();
   readQuery();
   readParentStore();

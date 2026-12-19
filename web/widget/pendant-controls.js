@@ -6,6 +6,15 @@ export const SELECTORS = {
   0x0f: { percent: 10, step: 0.1 }, 0x10: { percent: 30, step: 1 },
   0x1a: { percent: 60, step: 5 }, 0x1b: { percent: 100, step: 10 },
 };
+export const LHB03B_SELECTORS = {
+  0x0d: { step: 0.01 },
+  0x0e: { step: 0.05 },
+  0x0f: { step: 0.1 },
+  0x10: { step: 0.5 },
+  0x1a: { step: 1 },
+  0x1b: { step: 5 },
+  0x1c: { step: 10 },
+};
 const AXES = { 0x11: 'X', 0x12: 'Y', 0x13: 'Z' };
 const FN = 0x0c;
 // Assignable Fn combinations: physical key code, persisted LinuxCNC macro slot
@@ -45,6 +54,7 @@ export function parseConfig(value) {
 export class PendantControls {
   constructor(grbl, { log = () => {}, onMode = () => {}, onCoordinates = () => {}, onSavedMacro = () => {}, onClearance = () => {}, onProbe = () => {}, onSuspend = () => {},
     schedule = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id), now = () => performance.now(), config = DEFAULT_CONFIG } = {}) {
+    this.model = 'whb04b';
     Object.assign(this, { grbl, log, onMode, onCoordinates, onSavedMacro, onClearance, onProbe, onSuspend, schedule, cancel, now });
     this.config = parseConfig(config);
     this.mode = 'step';
@@ -120,6 +130,10 @@ export class PendantControls {
     actions[code]?.();
   }
   handleInput(report) {
+    if (this.model === 'lhb03b') {
+      this.handleLHB03BInput(report);
+      return;
+    }
     const keys = new Set([report.firstKeyCode, report.secondKeyCode].filter(code => code && code !== FN));
     const modifier = [report.firstKeyCode, report.secondKeyCode].includes(FN) ? 'fn' : 'plain';
     // A modifier change while a key is held never replays that physical key.
@@ -177,5 +191,60 @@ export class PendantControls {
     // One bounded segment outstanding, even when acceleration makes it take
     // longer than 200 ms. Timers query/cancel; only wheel input starts motion.
     if (this.grbl.jogPulse(axis, direction * feed / 60 * 0.2, feed) === 'sent') this.lastPulse = time;
+  }
+  setModel(model) {
+    if (!['whb04b', 'lhb03b'].includes(model)) {
+      throw new Error(`Unsupported pendant model: ${model}`);
+    }
+
+    if (this.model === model) return;
+
+    this.suspend();
+    this.keys.clear();
+    this.axisCode = null;
+    this.rateCode = null;
+    this.model = model;
+  }
+  handleLHB03BInput(report) {
+    const axisCode = report.leftDialCode;
+    const rateCode = report.rightDialCode;
+
+    if (this.axisCode !== axisCode ||
+        this.rateCode !== rateCode) {
+      this.suspend();
+    }
+
+    this.axisCode = axisCode;
+    this.rateCode = rateCode;
+
+    const jog = report.jog;
+
+    if (!Number.isInteger(jog) ||
+        jog === 0 ||
+        Math.abs(jog) > 127) {
+      return;
+    }
+
+    // Pas de déplacement lorsqu'un bouton est enfoncé.
+    if (report.firstKeyCode || report.secondKeyCode) {
+      return;
+    }
+
+    const axis = AXES[axisCode];
+    const selection = LHB03B_SELECTORS[rateCode];
+
+    if (!axis || !selection) return;
+
+    const max = this.grbl.maxRate(axis);
+
+    if (!max) {
+      this.log(`Waiting for GRBL ${axis} maximum rate.`);
+      return;
+    }
+
+    // Distances physiques en millimètres.
+    const distance = jog * selection.step;
+
+    this.grbl.jog(axis, distance, max);
   }
 }
