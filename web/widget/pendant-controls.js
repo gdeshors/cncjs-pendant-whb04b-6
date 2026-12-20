@@ -54,6 +54,7 @@ export function parseConfig(value) {
 export class PendantControls {
   constructor(grbl, { log = () => {}, onMode = () => {}, onCoordinates = () => {}, onSavedMacro = () => {}, onClearance = () => {}, onProbe = () => {}, onSuspend = () => {},
     schedule = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id), now = () => performance.now(), config = DEFAULT_CONFIG } = {}) {
+    this.lhbJogTimer = null;
     this.model = 'whb04b';
     Object.assign(this, { grbl, log, onMode, onCoordinates, onSavedMacro, onClearance, onProbe, onSuspend, schedule, cancel, now });
     this.config = parseConfig(config);
@@ -211,6 +212,7 @@ export class PendantControls {
 
     if (this.axisCode !== axisCode ||
         this.rateCode !== rateCode) {
+      this.cancelLHBJog();
       this.suspend();
     }
 
@@ -246,5 +248,25 @@ export class PendantControls {
     const distance = jog * selection.step;
 
     this.grbl.jog(axis, distance, max);
+    this.armLHBJogCancel();
+  }
+  cancelLHBJog() {
+    if (this.lhbJogTimer !== null) {
+      this.cancel(this.lhbJogTimer);
+      this.lhbJogTimer = null;
+    }
+
+    this.grbl.cancelJog();
+  }
+
+  armLHBJogCancel() {
+    if (this.lhbJogTimer !== null) {
+      this.cancel(this.lhbJogTimer);
+    }
+
+    this.lhbJogTimer = this.schedule(() => {
+      this.lhbJogTimer = null;
+      this.grbl.cancelJog();
+    }, 200);
   }
 }

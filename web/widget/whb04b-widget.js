@@ -233,7 +233,14 @@ function refreshPendantPill() {
   setPill('hidPill', on, text);
 }
 
-function releasePendantInput() { controls.suspend(); grbl.clearOverrides(); controls.keys.clear(); }
+function releasePendantInput() {
+  if (isLHB03B()) {
+    controls.cancelLHBJog();
+  }
+  controls.suspend();
+  grbl.clearOverrides();
+  controls.keys.clear();
+}
 
 // Listeners ignore a transport that has since been replaced.
 function startPendant() {
