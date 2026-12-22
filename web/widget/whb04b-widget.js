@@ -234,9 +234,6 @@ function refreshPendantPill() {
 }
 
 function releasePendantInput() {
-  if (isLHB03B()) {
-    controls.cancelLHBJog();
-  }
   controls.suspend();
   grbl.clearOverrides();
   controls.keys.clear();

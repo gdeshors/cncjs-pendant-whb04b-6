@@ -211,12 +211,6 @@ export class PendantControls {
     const axisCode = report.leftDialCode;
     const rateCode = report.rightDialCode;
 
-    if (this.axisCode !== axisCode ||
-        this.rateCode !== rateCode) {
-      this.cancelLHBJog();
-      this.suspend();
-    }
-
     this.axisCode = axisCode;
     this.rateCode = rateCode;
 
@@ -249,27 +243,6 @@ export class PendantControls {
     const distance = jog * selection.step;
 
     this.grbl.jog(axis, distance, max);
-    this.armLHBJogCancel();
-  }
-  cancelLHBJog() {
-    if (this.lhbJogTimer !== null) {
-      this.cancel(this.lhbJogTimer);
-      this.lhbJogTimer = null;
-    }
-
-    this.grbl.cancelJog();
-  }
-
-  armLHBJogCancel() {
-    if (this.lhbJogTimer !== null) {
-      this.cancel(this.lhbJogTimer);
-    }
-
-    this.lhbJogTimer = this.schedule(() => {
-      this.lhbJogTimer = null;
-
-      this.grbl.discardPendingJog();
-    }, 200);
   }
 
   handleLHB03BKeys(report) {
@@ -323,7 +296,6 @@ export class PendantControls {
     const distance = direction * selection.step;
 
     this.grbl.jog(axis, distance, max);
-    this.armLHBJogCancel();
   }
   zeroLHB03B() {
     const axis = AXES[this.axisCode];

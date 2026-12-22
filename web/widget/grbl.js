@@ -277,7 +277,12 @@ export class Grbl {
     // Keep input in physical millimetres; only the eventual wire command rounds
     // it. A modal unit change must not reinterpret already requested detents.
     const total = (this.jogBacklog?.distance ?? 0) + distance;
-    this.jogBacklog = { axis, distance: total, feed };
+    this.jogBacklog = {
+      axis,
+      distance: total,
+      feed,
+      lastInputAt: this.now()
+    };
     if (this.jogAwaitingReply()) { this.watchBacklog(); return 'buffered'; }
     return this.sendBacklog();
   }
@@ -308,6 +313,10 @@ export class Grbl {
   sendBacklog() {
     const backlog = this.jogBacklog;
     if (!backlog) return 'dropped';
+    if (this.now() - backlog.lastInputAt >= 200) {
+      this.dropBacklog();
+      return 'dropped';
+    }
     if (!this.backlogReleased()) {
       this.dropBacklog();
       this.log(`Step: discarded ${backlog.distance.toFixed(4)} mm of merged ${backlog.axis} wheel input; the jog was interrupted.`);
