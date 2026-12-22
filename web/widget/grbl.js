@@ -546,4 +546,14 @@ export class Grbl {
     this.observeJog();
     return 'sent';
   }
+  discardPendingJog() {
+  if (!this.jogBacklog) return;
+
+  const backlog = this.jogBacklog;
+  this.dropBacklog();
+
+  this.log(
+    `Discarded ${backlog.distance.toFixed(4)} mm of pending ${backlog.axis} jog input.`
+  );
+}
 }

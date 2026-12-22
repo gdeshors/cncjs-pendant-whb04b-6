@@ -267,7 +267,8 @@ export class PendantControls {
 
     this.lhbJogTimer = this.schedule(() => {
       this.lhbJogTimer = null;
-      this.grbl.cancelJog();
+
+      this.grbl.discardPendingJog();
     }, 200);
   }
 
@@ -294,7 +295,7 @@ export class PendantControls {
           this.suspend();
           this.onProbe();
           break;
-          
+
         case 0x08: // Move Left
           this.moveLHB03B(-1);
           break;
