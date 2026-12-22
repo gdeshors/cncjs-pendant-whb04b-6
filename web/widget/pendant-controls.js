@@ -207,6 +207,7 @@ export class PendantControls {
     this.model = model;
   }
   handleLHB03BInput(report) {
+    this.handleLHB03BKeys(report);
     const axisCode = report.leftDialCode;
     const rateCode = report.rightDialCode;
 
@@ -268,5 +269,70 @@ export class PendantControls {
       this.lhbJogTimer = null;
       this.grbl.cancelJog();
     }, 200);
+  }
+
+  handleLHB03BKeys(report) {
+    const keys = new Set(
+      [report.firstKeyCode, report.secondKeyCode]
+        .filter(code => code && code !== 0x10)
+    );
+
+    const pressed = [...keys].filter(
+      code => !this.keys.has(code)
+    );
+
+    this.keys = keys;
+
+    for (const code of pressed) {
+      switch (code) {
+        case 0x04: // Start/Pause
+          this.suspend();
+          this.grbl.startPause();
+          break;
+
+        case 0x06: // Probe
+          this.suspend();
+          this.onProbe();
+          break;
+          
+        case 0x08: // Move Left
+          this.moveLHB03B(-1);
+          break;
+
+        case 0x0C: // Move Right
+          this.moveLHB03B(1);
+          break;
+
+        case 0x0F: // =0
+          this.suspend();
+          this.zeroLHB03B();
+          break;
+      }
+    }
+  }
+  moveLHB03B(direction) {
+    const axis = AXES[this.axisCode];
+    const selection = LHB03B_SELECTORS[this.rateCode];
+
+    if (!axis || !selection) return;
+
+    const max = this.grbl.maxRate(axis);
+    if (!max) return;
+
+    const distance = direction * selection.step;
+
+    this.grbl.jog(axis, distance, max);
+    this.armLHBJogCancel();
+  }
+  zeroLHB03B() {
+    const axis = AXES[this.axisCode];
+    if (!axis) return;
+
+    if (!this.grbl.manualReady()) {
+      this.log('Zero: controller must be idle.');
+      return;
+    }
+
+    this.grbl.gcode(`G10 L20 P1 ${axis}0`);
   }
 }

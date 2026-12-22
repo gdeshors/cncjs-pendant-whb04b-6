@@ -31,7 +31,7 @@ export class SavedMacroRunner {
   runProbe() {
     return this.execute('Probe-Z', async () => {
       const height = await this.library.readTouchPlateHeight();
-      return { name: 'Probe-Z', content: ['G21 G91', 'G38.2 Z-50 F120',
+      return { name: 'Probe-Z', content: ['G21 G91', 'G38.2 Z-15 F20',
         `G10 L20 P1 Z${decimal(height + 0.001)}`, 'G0 Z3', 'G90'] };
     });
   }
